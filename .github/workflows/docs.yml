@@ -44,7 +44,7 @@ jobs:
           lfs: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v5
+        uses: pnpm/action-setup@v6.1.1
         with:
           version: 9
 
