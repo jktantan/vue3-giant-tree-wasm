@@ -63,7 +63,7 @@
    git push origin main
    ```
 
-4. 确认 `.github/workflows/publish-npm.yml`、`.github/dependabot.yml`、`scripts/check-release-version.mjs` 与 `scripts/npm-publish-artifact.mjs` 已经在默认分支 `main` 上（GitHub 的 `release` 事件只会运行默认分支上的工作流文件，发布 job 也从默认分支取得受托脚本）。
+4. 确认 `.github/workflows/publish-npm.yml`、`scripts/check-release-version.mjs` 与 `scripts/npm-publish-artifact.mjs` 已经在默认分支 `main` 上（GitHub 的 `release` 事件只会运行默认分支上的工作流文件，发布 job 也从默认分支取得受托脚本）。
 
 ### 步骤 2：创建并推送匹配的 tag
 
@@ -175,7 +175,7 @@ RELEASE_TAG=v0.3.1 RELEASE_IS_DRAFT=false RELEASE_IS_PRERELEASE=false node scrip
 | `actions/upload-artifact` | `v5.0.0` | `330a01c490aca151604b8cf639adc76d48f6c5d4` |
 | `actions/download-artifact` | `v5.0.0` | `634f93cb2916e3fdff6788551b99b062d0335ce0` |
 
-`.github/dependabot.yml` 已为 `github-actions` 配置每周检查；Dependabot 会提交升级 PR，更新 SHA 与版本注释。合并前请核对上游 tag/Release 与 SHA 的确切对应关系，并确认新版本仍兼容本工作流使用的输入参数。不要手工改回可变 tag。
+仓库不启用自动依赖升级 PR。需要升级 Action 时，请手工核对上游 tag/Release 与完整 commit SHA 的对应关系，更新上表中的 SHA 与版本注释，并确认新版本仍兼容本工作流使用的输入参数。不要改回可变 tag。
 
 ## 同版本不可重复发布
 

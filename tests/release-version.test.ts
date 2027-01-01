@@ -1350,7 +1350,7 @@ describe('发布工作流与 npm 发布安全契约', () => {
     })
   })
 
-  it('所有 Action 固定到完整 commit SHA 并注明版本，由 dependabot 跟踪更新', () => {
+  it('所有 Action 固定到完整 commit SHA 并注明版本', () => {
     const uses = [...buildSteps, ...publishSteps]
       .map(step => step.uses)
       .filter((value): value is string => typeof value === 'string')
@@ -1364,11 +1364,6 @@ describe('发布工作流与 npm 发布安全契约', () => {
     )
     for (const value of uses)
       expect(value).toMatch(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/)
-    const dependabot = readFileSync(
-      resolve(repoRoot, '.github/dependabot.yml'),
-      'utf8'
-    )
-    expect(dependabot).toContain('package-ecosystem: github-actions')
   })
 
   it('所有步骤与 job 都没有 if / continue-on-error，失败会阻止后续步骤', () => {
