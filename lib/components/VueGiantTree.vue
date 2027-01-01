@@ -772,48 +772,59 @@ const diffContentChanges = (
 }
 
 /**
+ * Common eligibility gate for main-thread and worker content updates. Returns
+ * null when the input needs a structural rebuild or a full stream; otherwise
+ * returns only the rows whose name or disabled flag changed.
+ */
+const collectContentOnlyChanges = (
+  next: TreeInputItem[],
+  baselineFor: (inputIndex: number, id: string) => ContentBaseline | undefined
+): ContentChange[] | null => {
+  if (!isTreeReady || isBuilding) return null
+  if (activeSearchKeyword.value.length > 0) return null
+  if (!props.outputIdOnly || props.filterFn) return null
+  const previous = previousTreeInput
+  if (previous === null || previous.length !== next.length) return null
+  const changes = diffContentChanges(
+    previous,
+    next,
+    props.fieldKeys.idField ?? 'id',
+    props.fieldKeys.nameField ?? 'name',
+    props.fieldKeys.parentIdField ?? 'parentId',
+    baselineFor
+  )
+  if (changes === null) return null
+  let disabledChanges = 0
+  for (let i = 0; i < changes.length; i++)
+    if (changes[i].disabledChanged) disabledChanges++
+  // Each disabled update rewrites the disabledPrefix suffix (O(N)); applying
+  // thousands of them is far slower than one rebuild or full stream.
+  if (disabledChanges > 64) return null
+  return changes
+}
+
+/**
  * Content-only reconciliation. Returns true when the new input keeps the same
  * id/parent order and only changes `name` / `disabled`, so the MPTT index,
  * visibility and selection state can all be reused. Structural edits,
  * custom-field edits, search mode and JSON output fall back to the full path.
  */
 const tryContentOnlyReconcile = (next: TreeInputItem[]): boolean => {
-  if (!isTreeReady || isBuilding) return false
-  if (activeSearchKeyword.value.length > 0) return false
-  if (!props.outputIdOnly || props.filterFn) return false
-  const previous = previousTreeInput
-  if (previous === null || previous.length !== next.length) return false
-  const idField = props.fieldKeys.idField ?? 'id'
-  const nameField = props.fieldKeys.nameField ?? 'name'
-  const parentIdField = props.fieldKeys.parentIdField ?? 'parentId'
   // Compare against the rendered cache, not the previous input objects: a
   // caller may mutate rows in place and then replace the array, leaving
   // `previous` pointing at the already-mutated values.
-  const changes = diffContentChanges(
-    previous,
-    next,
-    idField,
-    nameField,
-    parentIdField,
-    (_inputIndex, id) => {
-      const cacheIndex = allNodesIndexById.get(id)
-      if (cacheIndex === undefined) return undefined
-      const cached = allNodesCache[cacheIndex]
-      if (cached === undefined) return undefined
-      return {
-        parentId: cached.parentId,
-        name: cached.name,
-        disabled: cached.disabled,
-      }
+  const changes = collectContentOnlyChanges(next, (_inputIndex, id) => {
+    const cacheIndex = allNodesIndexById.get(id)
+    if (cacheIndex === undefined) return undefined
+    const cached = allNodesCache[cacheIndex]
+    if (cached === undefined) return undefined
+    return {
+      parentId: cached.parentId,
+      name: cached.name,
+      disabled: cached.disabled,
     }
-  )
+  })
   if (changes === null) return false
-  let disabledChanges = 0
-  for (let i = 0; i < changes.length; i++)
-    if (changes[i].disabledChanged) disabledChanges++
-  // Each disabled update rewrites the disabledPrefix suffix (O(N)); applying
-  // thousands of them is far slower than one rebuild.
-  if (disabledChanges > 64) return false
   previousTreeInput = next
   if (changes.length === 0) return true
 
@@ -845,7 +856,8 @@ const tryContentOnlyReconcile = (next: TreeInputItem[]): boolean => {
 }
 
 const refreshAllNodesCache = (
-  source?: Array<TreeInputItem & Record<string, unknown>>
+  source?: Array<TreeInputItem & Record<string, unknown>>,
+  refresh = true
 ) => {
   // Fallback path used only when input-order layouts are unavailable. ID-only
   // trees do not need the full JSON serializer just to render rows, so read the
@@ -900,7 +912,44 @@ const refreshAllNodesCache = (
   allNodesCache = cache
   allNodesIndexById = indexById
   previousTreeInput = input as TreeInputItem[]
-  refreshTree()
+  if (refresh) refreshTree()
+}
+
+/**
+ * Writes one input-order row into the presentation cache using the five-value
+ * layout record (fullIndex, left, right, deep, disabled). Returns false when
+ * the WASM layout has no slot for this input row.
+ */
+const writeLayoutCacheRow = (
+  input: Array<TreeInputItem & Record<string, unknown>>,
+  layouts: number[],
+  index: number,
+  idField: string,
+  nameField: string,
+  parentIdField: string,
+  cache: TreeNodeData[],
+  indexById: Map<string, number>
+): boolean => {
+  const offset = index * 5
+  const fullIndex = layouts[offset]
+  if (fullIndex < 0) return false
+  const node = input[index]
+  const id = String(node[idField] ?? '')
+  cache[fullIndex] = {
+    id,
+    name: String(node[nameField] ?? ''),
+    parentId: String(node[parentIdField] ?? ''),
+    leftNode: layouts[offset + 1],
+    rightNode: layouts[offset + 2],
+    deep: layouts[offset + 3],
+    checked: CheckType.UNCHECKED,
+    selected: CheckType.UNCHECKED,
+    collapsed: true,
+    disabled: layouts[offset + 4] !== 0,
+    extendData: node,
+  }
+  indexById.set(id, fullIndex)
+  return true
 }
 
 /**
@@ -926,26 +975,19 @@ const refreshNodesCacheFromInputLayouts = () => {
   const indexById = new Map<string, number>()
   let filled = 0
   for (let index = 0; index < input.length; index++) {
-    const offset = index * 5
-    const fullIndex = layouts[offset]
-    if (fullIndex < 0) continue
-    const node = input[index]
-    const id = String(node[idField] ?? '')
-    cache[fullIndex] = {
-      id,
-      name: String(node[nameField] ?? ''),
-      parentId: String(node[parentIdField] ?? ''),
-      leftNode: layouts[offset + 1],
-      rightNode: layouts[offset + 2],
-      deep: layouts[offset + 3],
-      checked: CheckType.UNCHECKED,
-      selected: CheckType.UNCHECKED,
-      collapsed: true,
-      disabled: layouts[offset + 4] !== 0,
-      extendData: node,
-    }
-    indexById.set(id, fullIndex)
-    filled++
+    if (
+      writeLayoutCacheRow(
+        input,
+        layouts,
+        index,
+        idField,
+        nameField,
+        parentIdField,
+        cache,
+        indexById
+      )
+    )
+      filled++
   }
   clearInputNodeLayouts(wasmTree)
   // A build that didn't track layouts (or rejected every row) falls back to
@@ -1088,25 +1130,16 @@ const refreshChunkedNodesCache = async () => {
     const end = Math.min(start + size, input.length)
     const assemblyStarted = now()
     for (let index = start; index < end; index++) {
-      const node = input[index]
-      const offset = index * 5
-      const fullIndex = layouts[offset]
-      if (fullIndex < 0) continue
-      const id = String(node[idField] ?? '')
-      cache[fullIndex] = {
-        id,
-        name: String(node[nameField] ?? ''),
-        parentId: String(node[parentIdField] ?? ''),
-        leftNode: layouts[offset + 1],
-        rightNode: layouts[offset + 2],
-        deep: layouts[offset + 3],
-        checked: CheckType.UNCHECKED,
-        selected: CheckType.UNCHECKED,
-        collapsed: true,
-        disabled: layouts[offset + 4] !== 0,
-        extendData: node,
-      }
-      indexById.set(id, fullIndex)
+      writeLayoutCacheRow(
+        input,
+        layouts,
+        index,
+        idField,
+        nameField,
+        parentIdField,
+        cache,
+        indexById
+      )
     }
     buildMetrics.cacheAssemblyMs += now() - assemblyStarted
     if (start + size < input.length) {
@@ -1151,7 +1184,12 @@ const refreshAfterIncremental = (
   } finally {
     endStructureBatch(wasmTree)
   }
-  refreshAllNodesCache(next as Array<TreeInputItem & Record<string, unknown>>)
+  // Skip the intermediate refresh inside refreshAllNodesCache: guides and list
+  // height change below, so one refresh after both are current is enough.
+  refreshAllNodesCache(
+    next as Array<TreeInputItem & Record<string, unknown>>,
+    false
+  )
   if (showLineConfig.value.enabled) rebuildGuideLines(next as TreeInputItem[])
   listHeight.value = getShownHeight(wasmTree)
   refreshTree()
@@ -1524,33 +1562,24 @@ const primitiveWorkerCommands = new Set([
   'stream-finish',
 ])
 
-const postWorker = (type: string, payload: Record<string, unknown> = {}) => {
-  if (!worker) return undefined
-  try {
-    const revision = ++workerRevision
-    workerCommandStartedAt.set(revision, now())
-    workerMetrics.commandsSent++
-    workerMetrics.pendingCommands = workerCommandStartedAt.size
-    const message = { type, revision, ...payload }
-    worker.postMessage(
-      primitiveWorkerCommands.has(type) ? message : cloneForWorker(message)
-    )
-    return revision
-  } catch {
-    worker.terminate()
-    worker = undefined
-    workerCommandStartedAt.clear()
-    workerMetrics.pendingCommands = 0
-    workerMetrics.enabled = false
-    void initializeMainTree()
-    return undefined
-  }
+/**
+ * Stops the failed worker and rebuilds the tree on the main thread. Error
+ * events pass their payload for logging; a postMessage throw stays silent.
+ */
+const failWorkerToMainThread = (...errors: [] | [unknown]) => {
+  if (errors.length > 0) console.error('VueGiantTree worker failed', errors[0])
+  worker?.terminate()
+  worker = undefined
+  workerCommandStartedAt.clear()
+  workerMetrics.pendingCommands = 0
+  workerMetrics.enabled = false
+  void initializeMainTree()
 }
 
-const postWorkerTransfer = (
+const dispatchWorkerCommand = (
   type: string,
   payload: Record<string, unknown>,
-  transfer: ArrayBuffer[]
+  transfer?: ArrayBuffer[]
 ) => {
   if (!worker) return undefined
   try {
@@ -1558,18 +1587,27 @@ const postWorkerTransfer = (
     workerCommandStartedAt.set(revision, now())
     workerMetrics.commandsSent++
     workerMetrics.pendingCommands = workerCommandStartedAt.size
-    worker.postMessage({ type, revision, ...payload }, transfer)
+    const message = { type, revision, ...payload }
+    if (transfer) worker.postMessage(message, transfer)
+    else
+      worker.postMessage(
+        primitiveWorkerCommands.has(type) ? message : cloneForWorker(message)
+      )
     return revision
   } catch {
-    worker.terminate()
-    worker = undefined
-    workerCommandStartedAt.clear()
-    workerMetrics.pendingCommands = 0
-    workerMetrics.enabled = false
-    void initializeMainTree()
+    failWorkerToMainThread()
     return undefined
   }
 }
+
+const postWorker = (type: string, payload: Record<string, unknown> = {}) =>
+  dispatchWorkerCommand(type, payload)
+
+const postWorkerTransfer = (
+  type: string,
+  payload: Record<string, unknown>,
+  transfer: ArrayBuffer[]
+) => dispatchWorkerCommand(type, payload, transfer)
 
 /**
  * Worker-side content-only updates. Sends one batched command and lets the
@@ -1577,34 +1615,13 @@ const postWorkerTransfer = (
  * change is structural or too large to be worth a message.
  */
 const tryWorkerContentUpdates = (next: TreeInputItem[]): boolean => {
-  if (!worker || !isTreeReady || isBuilding) return false
-  if (activeSearchKeyword.value.length > 0) return false
-  if (!props.outputIdOnly || props.filterFn) return false
-  const previous = previousTreeInput
-  if (previous === null || previous.length !== next.length) return false
-  const idField = props.fieldKeys.idField ?? 'id'
-  const nameField = props.fieldKeys.nameField ?? 'name'
-  const parentIdField = props.fieldKeys.parentIdField ?? 'parentId'
-  if (workerSnapshotNames.length !== next.length) return false
-  const changes = diffContentChanges(
-    previous,
-    next,
-    idField,
-    nameField,
-    parentIdField,
-    inputIndex => ({
-      parentId: workerSnapshotParents[inputIndex],
-      name: workerSnapshotNames[inputIndex],
-      disabled: workerSnapshotDisabled[inputIndex] !== 0,
-    })
-  )
+  if (!worker || workerSnapshotNames.length !== next.length) return false
+  const changes = collectContentOnlyChanges(next, inputIndex => ({
+    parentId: workerSnapshotParents[inputIndex],
+    name: workerSnapshotNames[inputIndex],
+    disabled: workerSnapshotDisabled[inputIndex] !== 0,
+  }))
   if (changes === null) return false
-  let disabledChanges = 0
-  for (let i = 0; i < changes.length; i++)
-    if (changes[i].disabledChanged) disabledChanges++
-  // Applying thousands of disabled updates would repeatedly rewrite the
-  // worker's disabledPrefix suffix; the full stream is cheaper.
-  if (disabledChanges > 64) return false
   if (changes.length === 0) {
     previousTreeInput = next
     workerInput = next as TreeMutationItem[]
@@ -1843,11 +1860,7 @@ const startWorker = () => {
       return
     }
     if (snapshot.type === 'fatal') {
-      console.error('VueGiantTree worker failed', snapshot.error)
-      worker?.terminate()
-      worker = undefined
-      workerMetrics.enabled = false
-      void initializeMainTree()
+      failWorkerToMainThread(snapshot.error)
       return
     }
     if (snapshot.type !== 'snapshot') return
@@ -1909,13 +1922,7 @@ const startWorker = () => {
     applyWorkerMutation(snapshot.mutation)
     if (hasCheckedResult) emitCheckedResult()
   }
-  worker.onerror = event => {
-    console.error('VueGiantTree worker failed', event.message)
-    worker?.terminate()
-    worker = undefined
-    workerMetrics.enabled = false
-    void initializeMainTree()
-  }
+  worker.onerror = event => failWorkerToMainThread(event.message)
   // 首屏数据不在这里发送：等 worker 的 'ready' 消息（见上面的 onmessage）。
   // worker 就绪前的消息会被丢弃，因为静态导入的 loader 在模块求值期间还没注册 onmessage。
   return true

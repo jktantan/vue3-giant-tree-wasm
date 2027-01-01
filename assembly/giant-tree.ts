@@ -1369,46 +1369,21 @@ export class GiantTree {
     this._hasSearchCache = false
     this._invalidateCache()
 
-    // RADIO: 用缓存索引 O(1) 替代全树 O(N) 扫描
-    // RADIO: use cached index O(1) instead of full tree O(N) scan
-    if (this.selectType === SelectType.RADIO) {
-      if (!this.idToIndex.has(id)) {
-        return serializeShownSlice(
-          this._shownNodes,
-          this.scrollTop,
-          this.scrollHeight,
-          this.lineHeight
-        )
+    // RADIO/SELECT: 用缓存索引 O(1) 替代全树 O(N) 扫描；无效或禁用节点保持原状态。
+    // RADIO/SELECT: use cached index O(1) instead of full tree O(N) scan; invalid
+    // or disabled targets leave the selection untouched.
+    if (
+      this.selectType === SelectType.RADIO ||
+      this.selectType === SelectType.SELECT
+    ) {
+      if (this.idToIndex.has(id)) {
+        const targetIdx: i32 = this.idToIndex.get(id).fullIndex
+        if (!this._isNodeDisabled(targetIdx)) {
+          if (this.selectType === SelectType.RADIO)
+            this._setRadioIndex(targetIdx, checked)
+          else this._setSelectIndex(targetIdx, checked)
+        }
       }
-      const targetIdx: i32 = this.idToIndex.get(id).fullIndex
-      if (this._isNodeDisabled(targetIdx)) {
-        return serializeShownSlice(
-          this._shownNodes,
-          this.scrollTop,
-          this.scrollHeight,
-          this.lineHeight
-        )
-      }
-      this._setRadioIndex(targetIdx, checked)
-    } else if (this.selectType === SelectType.SELECT) {
-      if (!this.idToIndex.has(id)) {
-        return serializeShownSlice(
-          this._shownNodes,
-          this.scrollTop,
-          this.scrollHeight,
-          this.lineHeight
-        )
-      }
-      const targetIdx: i32 = this.idToIndex.get(id).fullIndex
-      if (this._isNodeDisabled(targetIdx)) {
-        return serializeShownSlice(
-          this._shownNodes,
-          this.scrollTop,
-          this.scrollHeight,
-          this.lineHeight
-        )
-      }
-      this._setSelectIndex(targetIdx, checked)
     } else {
       const targetIdx: i32 = this.idToIndex.has(id)
         ? this.idToIndex.get(id).fullIndex
@@ -1492,17 +1467,17 @@ export class GiantTree {
     // RADIO/SELECT: 缓存索引 O(1) 路径
     // RADIO/SELECT: cached index O(1) path
     // RADIO/SELECT: путь с кэшированным индексом O(1)
-    if (this.selectType === SelectType.RADIO) {
-      if (!this.idToIndex.has(id)) return
-      const targetIdx: i32 = this.idToIndex.get(id).fullIndex
-      if (this._isNodeDisabled(targetIdx)) return
+    if (
+      this.selectType !== SelectType.RADIO &&
+      this.selectType !== SelectType.SELECT
+    )
+      return
+    if (!this.idToIndex.has(id)) return
+    const targetIdx: i32 = this.idToIndex.get(id).fullIndex
+    if (this._isNodeDisabled(targetIdx)) return
+    if (this.selectType === SelectType.RADIO)
       this._setRadioIndex(targetIdx, CheckType.CHECKED)
-    } else if (this.selectType === SelectType.SELECT) {
-      if (!this.idToIndex.has(id)) return
-      const targetIdx: i32 = this.idToIndex.get(id).fullIndex
-      if (this._isNodeDisabled(targetIdx)) return
-      this._setSelectIndex(targetIdx, CheckType.CHECKED)
-    }
+    else this._setSelectIndex(targetIdx, CheckType.CHECKED)
   }
 
   /**
@@ -1615,12 +1590,10 @@ export class GiantTree {
   getCheckedNodes(): string {
     this._materializeLazyCheckboxRanges()
     const indices = this._collectCheckedIndices()
-    if (this.selectType === SelectType.RADIO) {
-      return indices.length > 0
-        ? serializeCheckedNode(this.fullTree[indices[0]])
-        : 'null'
-    }
-    if (this.selectType === SelectType.SELECT) {
+    if (
+      this.selectType === SelectType.RADIO ||
+      this.selectType === SelectType.SELECT
+    ) {
       return indices.length > 0
         ? serializeCheckedNode(this.fullTree[indices[0]])
         : 'null'

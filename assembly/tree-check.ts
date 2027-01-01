@@ -332,32 +332,26 @@ export function getCheckedNodesFromTree(
   radioIdx: i32 = -1,
   selectIdx: i32 = -1
 ): string {
-  if (selectType === SelectType.RADIO) {
-    if (
-      radioIdx >= 0 &&
-      radioIdx < fullTree.length &&
-      fullTree[radioIdx].checked === CheckType.CHECKED
-    ) {
-      return serializeCheckedNode(fullTree[radioIdx])
+  if (selectType === SelectType.RADIO || selectType === SelectType.SELECT) {
+    // RADIO reads checked and SELECT reads selected; both accept the cached
+    // index first and otherwise scan the full tree in order.
+    const useSelected = selectType === SelectType.SELECT
+    const preferred = useSelected ? selectIdx : radioIdx
+    if (preferred >= 0 && preferred < fullTree.length) {
+      const candidate = fullTree[preferred]
+      if (
+        (useSelected ? candidate.selected : candidate.checked) ===
+        CheckType.CHECKED
+      )
+        return serializeCheckedNode(candidate)
     }
     for (let i = 0; i < fullTree.length; i++) {
-      if (fullTree[i].checked === CheckType.CHECKED) {
-        return serializeCheckedNode(fullTree[i])
-      }
-    }
-    return 'null'
-  } else if (selectType === SelectType.SELECT) {
-    if (
-      selectIdx >= 0 &&
-      selectIdx < fullTree.length &&
-      fullTree[selectIdx].selected === CheckType.CHECKED
-    ) {
-      return serializeCheckedNode(fullTree[selectIdx])
-    }
-    for (let i = 0; i < fullTree.length; i++) {
-      if (fullTree[i].selected === CheckType.CHECKED) {
-        return serializeCheckedNode(fullTree[i])
-      }
+      const candidate = fullTree[i]
+      if (
+        (useSelected ? candidate.selected : candidate.checked) ===
+        CheckType.CHECKED
+      )
+        return serializeCheckedNode(candidate)
     }
     return 'null'
   } else {

@@ -59,11 +59,11 @@ type WorkerCommand = {
 type StructureMutation =
   { type: 'add'; node: Input } | { type: 'remove'; ids: string[] }
 
-let wasm: WasmModule
+const wasm: WasmModule = wasmModule
 let tree: TreeInstance | null = null
 let input: Input[] = []
 let inputReady = false
-let inputIndexById = new Map<string, number>()
+const inputIndexById = new Map<string, number>()
 let config: WorkerConfig
 let scrollTop = 0
 let scrollHeight = 0
@@ -174,13 +174,13 @@ const rebuild = (next: Input[]) => {
   wasm.setCheckedOutputMode(tree, config.checkedOutputMode)
 }
 let treeSignature: string | null = null
-function treeConfigMatches(): boolean {
-  const k = config.fieldKeys
-  const signature = [
-    config.root,
-    config.lineHeight,
-    config.selectType,
-    config.preorderedInput ? 1 : 0,
+function computeTreeSignature(value: WorkerConfig): string {
+  const k = value.fieldKeys
+  return [
+    value.root,
+    value.lineHeight,
+    value.selectType,
+    value.preorderedInput ? 1 : 0,
     Object.keys(k).length
       ? [
           k.idField ?? 'id',
@@ -191,7 +191,9 @@ function treeConfigMatches(): boolean {
         ].join('\u0000')
       : '',
   ].join('\u0001')
-  return treeSignature === signature
+}
+function treeConfigMatches(): boolean {
+  return treeSignature === computeTreeSignature(config)
 }
 function ensureTree() {
   if (tree) return tree
@@ -209,21 +211,7 @@ function ensureTree() {
         false
       )
     : wasm.newTree(config.root, config.lineHeight, config.selectType, false)
-  treeSignature = [
-    config.root,
-    config.lineHeight,
-    config.selectType,
-    config.preorderedInput ? 1 : 0,
-    Object.keys(k).length
-      ? [
-          k.idField ?? 'id',
-          k.nameField ?? 'name',
-          k.parentIdField ?? 'parentId',
-          k.leftNodeField ?? 'leftNode',
-          k.rightNodeField ?? 'rightNode',
-        ].join('\u0000')
-      : '',
-  ].join('\u0001')
+  treeSignature = computeTreeSignature(config)
   wasm.setTrackInputLayouts(tree, false)
   wasm.setUsePreorderedNeighborInput(tree, config.preorderedInput === true)
   return tree
@@ -273,9 +261,10 @@ const applyStructure = (m: WorkerCommand): StructureMutation | undefined => {
     const removed = wasm.getSubtreeIds(tree, m.id) as string[]
     if (wasm.removeSubtree(tree, m.id)) {
       if (inputReady) {
-        const removedSet = new Set(removed)
-        input = input.filter(node => !removedSet.has(idOf(node)))
-        rebuildInputIndex()
+        // Keep indices valid for later operations in this batch; compact once
+        // in flushStructure instead of filtering the whole input per remove.
+        for (let i = 0; i < removed.length; i++)
+          inputIndexById.delete(removed[i])
       }
       return { type: 'remove', ids: removed }
     }
@@ -291,13 +280,25 @@ const flushStructure = () => {
   lastBatchSize = operations.length
   const mutations: StructureMutation[] = []
   let revision = 0
+  let removedInput = false
   wasm.beginStructureBatch(tree)
   for (const operation of operations) {
     revision = Number(operation.revision ?? revision)
     const mutation = applyStructure(operation)
-    if (mutation) mutations.push(mutation)
+    if (mutation) {
+      mutations.push(mutation)
+      if (mutation.type === 'remove' && inputReady) removedInput = true
+    }
   }
   wasm.endStructureBatch(tree)
+  if (removedInput) {
+    // Drop removed rows (and stale duplicate entries if an id was re-added) in
+    // one pass. The index map was updated in place by add/remove operations.
+    input = input.filter(
+      (node, index) => inputIndexById.get(idOf(node)) === index
+    )
+    rebuildInputIndex()
+  }
   if (mutations.length > 0) {
     snapshot(revision, { type: 'batch', mutations })
     scheduleCheckedResult(revision)
@@ -352,7 +353,12 @@ const handle = (m: WorkerCommand) => {
   if (!tree) return
   if (m.type === 'set-line-height') {
     const value = m.lineHeight ?? config.lineHeight
-    if (value > 0) config.lineHeight = value
+    if (value > 0) {
+      config.lineHeight = value
+      // The instance was created with the previous line height; record the new
+      // geometry so later replace/re-parent can reuse it instead of allocating.
+      treeSignature = computeTreeSignature(config)
+    }
     wasm.setLineHeight(tree, value)
     snapshot(revision)
     return
@@ -367,12 +373,15 @@ const handle = (m: WorkerCommand) => {
   if (m.type === 'update-content') {
     const updates = m.updates ?? []
     const nameField = config.fieldKeys.nameField ?? 'name'
+    let checkedChanged = false
     for (let i = 0; i < updates.length; i++) {
       const update = updates[i]
       if (update.name !== undefined)
         wasm.updateNodeName(tree, update.id, update.name)
-      if (update.disabled !== undefined)
+      if (update.disabled !== undefined) {
         wasm.updateNodeDisabled(tree, update.id, update.disabled)
+        checkedChanged = true
+      }
       if (inputReady) {
         const index = inputIndexById.get(update.id)
         if (index !== undefined) {
@@ -384,7 +393,7 @@ const handle = (m: WorkerCommand) => {
       }
     }
     snapshot(revision)
-    scheduleCheckedResult(revision)
+    if (checkedChanged) scheduleCheckedResult(revision)
     return
   }
   if (m.type === 'boundary') {
@@ -407,8 +416,8 @@ const handle = (m: WorkerCommand) => {
       // Re-parenting needs the adjacency list because the subtree has to be
       // reattached in input order.
       ensureInput()
-      const index = input.findIndex(node => idOf(node) === m.id)
-      if (index < 0) {
+      const index = inputIndexById.get(m.id)
+      if (index === undefined) {
         snapshot(revision)
         return
       }
@@ -422,12 +431,12 @@ const handle = (m: WorkerCommand) => {
       if ('disabled' in m.patch)
         wasm.updateNodeDisabled(tree, m.id, m.patch.disabled === true)
       if (inputReady) {
-        const index = input.findIndex(node => idOf(node) === m.id)
-        if (index >= 0) input[index] = { ...input[index], ...m.patch }
+        const index = inputIndexById.get(m.id)
+        if (index !== undefined) input[index] = { ...input[index], ...m.patch }
       }
     }
     snapshot(revision, { type: 'update', id: m.id, patch: m.patch })
-    scheduleCheckedResult(revision)
+    if (parentPatch || 'disabled' in m.patch) scheduleCheckedResult(revision)
     return
   }
   snapshot(revision)
@@ -451,7 +460,6 @@ self.onmessage = e => {
 // 之所以不用 `import().then()`：动态 import 会让 loader 变成一个独立 chunk，worker
 // 首次启动要「worker 脚本 + loader chunk」两次请求 —— 慢网络下每次 1~2 秒，直接体现为
 // worker 首次建树的 roundTrip 变长。静态导入把两者合并为一次请求。
-wasm = wasmModule
 ready = true
 self.postMessage({ type: 'ready' })
 for (const command of queue.splice(0)) handle(command)
