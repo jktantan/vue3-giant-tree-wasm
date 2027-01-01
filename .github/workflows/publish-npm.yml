@@ -41,7 +41,7 @@ jobs:
 
       - name: Setup Node.js
         # 固定到 v5.0.0 对应的完整 commit SHA；由 .github/dependabot.yml 跟踪更新。
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
@@ -106,7 +106,7 @@ jobs:
 
       - name: Setup Node.js
         # 发布 job 不启用 pnpm 缓存（缓存依赖 pnpm 与锁文件），只配置 npmjs registry。
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
