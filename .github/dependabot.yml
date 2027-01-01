@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # 跟踪 .github/workflows 中固定到完整 commit SHA 的 GitHub Actions，并按需更新 SHA 与版本注释。
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

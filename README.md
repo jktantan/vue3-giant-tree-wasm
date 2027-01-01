@@ -513,6 +513,8 @@ pnpm asbuild
 pnpm lib:build
 ```
 
+发布 npm 包请参阅 [npm 发布指南](docs/npm-publishing.md)。
+
 ### 贡献
 
 欢迎提交 issue 和 pull request。报告 bug 时请附上最小复现（数据形状、浏览器和使用的 props）；较大的改动建议先开 issue 对齐方案。

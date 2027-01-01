@@ -1,0 +1,153 @@
+name: Publish to npm
+
+# 只有「已发布的稳定 GitHub Release」才能发布到 npmjs。
+# release.types=[published] 是唯一触发入口：push、tag push、pull_request、workflow_dispatch 都不会触发发布。
+# 保存草稿不会触发 published；勾选 pre-release 的 Release 会触发事件，但会被版本守卫拒绝。
+on:
+  release:
+    types: [published]
+
+# 顶层默认拒绝所有权限，按 job 最小授权：
+# - build：仅 contents: read；无 secrets、无 id-token，不接触 NPM_TOKEN。
+# - publish：contents: read（只读默认分支上的受托版本守卫脚本）+ id-token: write（npm provenance）。
+permissions: {}
+
+# 按 Release tag 串行化发布，且不取消进行中的发布，避免同一版本并发发布或中断正在进行的发布。
+concurrency:
+  group: npm-publish-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+# 工作流不设置顶层或 job 级 env：NPM_TOKEN 只在 publish job 最后的 Publish 步骤注入。
+jobs:
+  build:
+    name: Build release package (no token)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout release tag
+        # 固定到 v5.1.0 对应的完整 commit SHA；由 .github/dependabot.yml 跟踪更新。
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # 显式使用 refs/tags/ 命名空间：即使存在同名分支，也不会遮蔽 Release tag。
+          ref: refs/tags/${{ github.event.release.tag_name }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        # 固定到 v5.0.0 对应的完整 commit SHA；由 .github/dependabot.yml 跟踪更新。
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        # 固定到 v5.0.0 对应的完整 commit SHA；由 .github/dependabot.yml 跟踪更新。
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'pnpm'
+
+      - name: Validate stable release version
+        id: version_guard
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_IS_DRAFT: ${{ github.event.release.draft }}
+          RELEASE_IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        # Release 字段只通过 env 传入，不拼进 run 脚本；守卫失败（非零退出）会终止 build job，后续不安装、构建、校验或上传。
+        run: node scripts/check-release-version.mjs
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build release WASM
+        # build/ 与 dist/ 不入库；先生成 release WASM，供后续库构建使用。
+        run: pnpm asbuild:release
+
+      - name: Build library
+        # 原 prepublishOnly 的前半段：Vite 库构建会加载依赖和配置，只能在无 token 的 build job 执行。
+        run: pnpm lib:build
+
+      - name: Verify npm consumer
+        # 原 prepublishOnly 的后半段：npm pack/install 会运行消费者依赖的安装脚本，只能在无 token 的 build job 执行。
+        run: pnpm verify:consumer
+
+      - name: Stage npm package files
+        # 只打包实际随 npm 包发布的文件：dist/、scss/ 以及 npm 固定包含的 package.json、README.md、LICENSE。
+        # build/ 仅是构建中间产物，不进入发布制品，也不随 npm tarball 上传。
+        run: mkdir -p release-artifact && cp package.json README.md LICENSE release-artifact/ && cp -R dist scss release-artifact/
+
+      - name: Upload npm package artifact
+        # 固定到 v5.0.0 对应的完整 commit SHA；由 .github/dependabot.yml 跟踪更新。
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: npm-package
+          path: release-artifact/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish stable release to npm
+    needs: build
+    runs-on: ubuntu-latest
+    # 这个 job 才拿到 id-token: write（provenance）和最后的 NPM_TOKEN；全新 runner 不执行任何构建、依赖安装、消费者校验或项目脚本，只做数据清洗、受托守卫校验与发布。
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout trusted scripts
+        # 只从默认分支检出受托脚本（版本守卫与制品处理），绝不 checkout 或执行 release tag、构建产物中的代码。
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          sparse-checkout: scripts/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Setup Node.js
+        # 发布 job 不启用 pnpm 缓存（缓存依赖 pnpm 与锁文件），只配置 npmjs registry。
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download npm package artifact
+        # 固定到 v5.0.0 对应的完整 commit SHA；由 .github/dependabot.yml 跟踪更新。
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: npm-package
+          path: package
+
+      - name: Rebuild trusted npm publish tree
+        id: rebuild_artifact
+        # 不直接信任下载制品：由默认分支的受托脚本按白名单重建发布树（只允许 package.json、README.md、LICENSE 普通文件与 dist/、scss/ 真实目录）。
+        # 根目录或子目录的 .npmrc/隐藏项、符号链接/非普通文件、路径穿越、大小写冲突、额外或缺失条目都会使本步骤失败并阻断发布。
+        # 只复制文件数据，不执行制品代码；同时从 package.json 移除 scripts 与 publishConfig。
+        run: node trusted/scripts/npm-publish-artifact.mjs rebuild --source package --destination publish-package
+
+      - name: Read package metadata from sanitized artifact
+        id: package_metadata
+        # 只从受托重建后的发布树读取元数据；repository 归一化为 GitHub owner/repo。
+        # 同时再次确认发布树白名单、无隐藏项/符号链接，且清单已移除 scripts 与 publishConfig。
+        run: node trusted/scripts/npm-publish-artifact.mjs metadata --directory publish-package
+
+      - name: Validate stable release version and package identity
+        id: version_guard
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_IS_DRAFT: ${{ github.event.release.draft }}
+          RELEASE_IS_PRERELEASE: ${{ github.event.release.prerelease }}
+          PACKAGE_VERSION: ${{ steps.package_metadata.outputs.version }}
+          PACKAGE_NAME: ${{ steps.package_metadata.outputs.name }}
+          PACKAGE_REPOSITORY: ${{ steps.package_metadata.outputs.repository }}
+        # 使用默认分支检出的受托守卫脚本：校验稳定 Release、tag 与清洗制品版本一致，并锁定包名与 GitHub 仓库身份；失败则终止发布。
+        run: node trusted/scripts/check-release-version.mjs
+
+      - name: Publish to npmjs
+        # 仅此步骤可访问真实 NPM_TOKEN。发布前用受托脚本再次校验清洗后的发布树；显式指定 npmjs registry 与受信任的 userconfig（由固定 SHA 的 setup-node 在 runner.temp 生成），不读取制品内 .npmrc。
+        # scripts 已由受托步骤移除，--ignore-scripts 再禁用生命周期脚本；构建与消费者校验已在无 token 的 build job 完成。
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/.npmrc
+        working-directory: publish-package
+        run: node ../trusted/scripts/npm-publish-artifact.mjs verify --directory . && npm publish --registry=https://registry.npmjs.org/ --userconfig "$NPM_CONFIG_USERCONFIG" --provenance --access public --ignore-scripts
