@@ -1289,14 +1289,14 @@ describe('发布工作流与 npm 发布安全契约', () => {
     },
     {
       action: 'actions/upload-artifact',
-      version: 'v5.0.0',
-      sha: '330a01c490aca151604b8cf639adc76d48f6c5d4',
+      version: 'v7.0.2',
+      sha: 'cf430e030ddbb5b0abf93d22962f4752f3646cd9',
       count: 1,
     },
     {
       action: 'actions/download-artifact',
-      version: 'v5.0.0',
-      sha: '634f93cb2916e3fdff6788551b99b062d0335ce0',
+      version: 'v8.0.2',
+      sha: '9000827ccba6bdab643e8b6fd33ac0654aef8333',
       count: 1,
     },
   ]
@@ -1429,7 +1429,7 @@ describe('发布工作流与 npm 发布安全契约', () => {
     )
     expect(stepByName(buildSteps, 'Upload npm package artifact')).toMatchObject(
       {
-        uses: 'actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4',
+        uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
         with: {
           name: 'npm-package',
           path: 'release-artifact/',
@@ -1513,7 +1513,7 @@ describe('发布工作流与 npm 发布安全契约', () => {
     expect(
       stepByName(publishSteps, 'Download npm package artifact')
     ).toMatchObject({
-      uses: 'actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0',
+      uses: 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333',
       with: { name: 'npm-package', path: 'package' },
     })
     const publishForbidden =
@@ -1618,7 +1618,7 @@ describe('发布工作流与 npm 发布安全契约', () => {
     expect(publishUses.map(step => step.uses)).toEqual([
       'actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09',
       'actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444',
-      'actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0',
+      'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333',
     ])
   })
 

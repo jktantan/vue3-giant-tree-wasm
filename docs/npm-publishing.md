@@ -128,7 +128,7 @@ RELEASE_TAG=v0.3.1 RELEASE_IS_DRAFT=false RELEASE_IS_PRERELEASE=false node scrip
 9. **Stage npm package files**：只把实际随 npm 包发布的文件复制到 `release-artifact/`：`package.json`、`README.md`、`LICENSE`、`dist/`、`scss/`。
    - 真正随包上传的内容：`dist/` 与 `scss/`（见 `package.json` 的 `files` 字段），以及 npm 固定包含的元数据/说明文件 `package.json`、`README.md`、`LICENSE`（入口 `main` 指向 `dist/` 内的文件）。`publish` job 会在受托重建的发布树副本中移除 `scripts` 与 `publishConfig`，因此最终发布到 npm 的 `package.json` 不含这两个字段（仓库中的 `package.json` 不受影响）。
    - `build/` 仅是本地/构建阶段的中间产物，**不进入发布制品，也不随 npm tarball 上传**；`.verify-consumer/`、`node_modules/` 等同样不上传。
-10. **Upload npm package artifact**：`actions/upload-artifact`（`v5.0.0`，固定 SHA）上传 `release-artifact/`，制品名 `npm-package`，`if-no-files-found: error`，保留 1 天。该制品只被视为不可信的原始输入，不能直接用于发布。
+10. **Upload npm package artifact**：`actions/upload-artifact`（`v7.0.2`，固定 SHA，Node.js 24 运行时）上传 `release-artifact/`，制品名 `npm-package`，`if-no-files-found: error`，保留 1 天。该制品只被视为不可信的原始输入，不能直接用于发布。
 
 ### `publish` job：全新 runner 上的受托清洗、守卫与发布
 
@@ -136,7 +136,7 @@ RELEASE_TAG=v0.3.1 RELEASE_IS_DRAFT=false RELEASE_IS_PRERELEASE=false node scrip
 
 1. **Checkout trusted scripts**：`actions/checkout`（`v5.1.0`，固定 SHA）从**默认分支**（`${{ github.event.repository.default_branch }}`）稀疏检出到 `trusted/`，`sparse-checkout` 为 `scripts/`，会检出默认分支 `scripts/` 下所有已跟踪文件（均来自受信任的默认分支）；本工作流只执行其中受托的 `scripts/check-release-version.mjs` 与 `scripts/npm-publish-artifact.mjs`。`persist-credentials: false`，不 checkout release tag，也不执行下载制品中的代码。
 2. **Setup Node.js**：`actions/setup-node`（`v5.0.0`，固定 SHA），Node `20`、`registry-url: https://registry.npmjs.org`；发布 job 不需要 pnpm，也不启用 pnpm 缓存。该固定 SHA 的 Action 在 runner 临时目录生成受信任的用户级 `.npmrc`（`${{ runner.temp }}/.npmrc`）。
-3. **Download npm package artifact**：`actions/download-artifact`（`v5.0.0`，固定 SHA）只下载本次工作流运行的 `npm-package` 制品，解压到 `package/`。此目录内容可能受无 token 的构建阶段影响，按不可信输入处理；不能依赖 upload-artifact 对隐藏文件的过滤来保证安全。
+3. **Download npm package artifact**：`actions/download-artifact`（`v8.0.2`，固定 SHA，Node.js 24 运行时）只下载本次工作流运行的 `npm-package` 制品，解压到 `package/`。此目录内容可能受无 token 的构建阶段影响，按不可信输入处理；不能依赖 upload-artifact 对隐藏文件的过滤来保证安全。
 4. **Rebuild trusted npm publish tree**：运行默认分支检出的 `node trusted/scripts/npm-publish-artifact.mjs rebuild --source package --destination publish-package`，由受托脚本按白名单从零**重建** `publish-package/`，而不是原地信任 `package/`：
    - 顶层只允许普通文件 `package.json`、`README.md`、`LICENSE`，以及真实目录 `dist/`、`scss/`；`dist/`、`scss/` 内只允许递归的普通文件和目录。
    - 根或任意子目录的隐藏条目（例如 `.npmrc`、`.git`、`.npmignore`）、符号链接/目录联接、非普通文件、未允许的额外条目、缺失的必需条目、路径穿越/非法条目名（含分隔符、冒号、控制字符）、大小写冲突或重复条目，都会使重建步骤直接失败并终止 job，不会生成发布树，也不会进入带 token 的发布步骤。
@@ -172,8 +172,8 @@ RELEASE_TAG=v0.3.1 RELEASE_IS_DRAFT=false RELEASE_IS_PRERELEASE=false node scrip
 | `actions/checkout` | `v5.1.0` | `fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09` |
 | `pnpm/action-setup` | `v5.0.0` | `fc06bc1257f339d1d5d8b3a19a8cae5388b55320` |
 | `actions/setup-node` | `v5.0.0` | `a0853c24544627f65ddf259abe73b1d18a591444` |
-| `actions/upload-artifact` | `v5.0.0` | `330a01c490aca151604b8cf639adc76d48f6c5d4` |
-| `actions/download-artifact` | `v5.0.0` | `634f93cb2916e3fdff6788551b99b062d0335ce0` |
+| `actions/upload-artifact` | `v7.0.2` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
+| `actions/download-artifact` | `v8.0.2` | `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
 
 仓库不启用自动依赖升级 PR。需要升级 Action 时，请手工核对上游 tag/Release 与完整 commit SHA 的对应关系，更新上表中的 SHA 与版本注释，并确认新版本仍兼容本工作流使用的输入参数。不要改回可变 tag。
 
